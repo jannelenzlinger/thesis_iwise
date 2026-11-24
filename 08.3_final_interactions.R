@@ -1,18 +1,21 @@
 # =============================================================================
-# 07.8_final_interactions.R
+# 08.3_final_interactions.R
 #   Effect modification of the CONTINUOUS IWISE association (adjusted M1)
 #   Predictor: iwisescore (continuous)   Outcomes: FLI_3item, INCOME_5
-#   Modifiers: gender (female), employment, urbanicity (urban_imp)
+#   Modifiers: gender (female), age group (age_gp_profile), employment,
+#              urbanicity (urban_imp)
 #
 #   Step A  ONE AT A TIME (primary): M1 + iwisescore:X, one model per X.
 #           Each model answers one pre-specified question: "does the IWISE
 #           association differ by X?" (effect modification, Knol &
-#           VanderWeele 2012). Holm correction over the 3 tests, per outcome.
-#   Step B  ALL TOGETHER (sensitivity): M1 + all three interactions.
+#           VanderWeele 2012). The 4 modifiers are pre-specified, so p-values
+#           are NOT adjusted for multiple testing (Rothman 1990); results are
+#           interpreted by effect sizes and 95% CIs.
+#   Step B  ALL TOGETHER (sensitivity): M1 + all four interactions.
 #           First a global ("chunk") LR test of all interaction terms
 #           (Harrell, RMS). Then each block adjusted for the others: an
 #           included interaction can absorb an omitted one when modifiers
-#           are correlated, e.g. gender and employment (Beiser-McGrath &
+#           are correlated, e.g. age and employment (Beiser-McGrath &
 #           Beiser-McGrath 2020).
 #   Report  Ratio of ORs (interaction terms) AND the IWISE OR within each
 #           modifier group, with 95% CIs (Knol & VanderWeele 2012).
@@ -24,7 +27,7 @@
 #           M1 = rhs_ctx WITHOUT wgi_ge_sc_c (removed in Section 3).
 #           The base model M1 is fitted here with the same data, weights and
 #           random part, so every interaction model is nested in it.
-#           SLOW: 5 random-slope fits per outcome (10 in total).
+#           SLOW: 6 random-slope fits per outcome (12 in total).
 #   Notes:  - ORs are conditional on the random effects (a "typical"
 #             country-wave), not population-averaged.
 #           - With weights, logLik is a weighted pseudo-likelihood, so LR and
@@ -34,6 +37,7 @@
 #           interaction_results_cont.rds
 #           figures/interactions_iwise_cont.png
 # =============================================================================
+
 
 
 # ---- 0. PACKAGES ------------------------------------------------------------
@@ -111,7 +115,7 @@ fit_quality <- function(m, name) {                           # convergence diagn
          max_grad  = max(abs(gr)),                           # absolute gradient (scale-dependent, for info)
          n_na_se   = sum(is.na(suppressWarnings(summary(m))$coefficients[names(m$beta), 2])),   # should be 0
          optimiser = msg,
-         converged = isTRUE(rel_max < 0.001) && grepl("convergence", msg) && !grepl("false", msg))   # both criteria
+         converged = isTRUE(rel_max < 0.001) && grepl("convergence", msg) && !grepl("without|false", msg))   # both criteria
 }
 
 # Interaction coefficients of iwisescore with one modifier term. R may name
@@ -199,32 +203,38 @@ term_of <- function(var) {                                 # finds the M1 term t
   if (length(hit) != 1) stop(var, " must appear in exactly one term of rhs_ctx (found ", length(hit), ")")   # must be unique
   hit                                                      # return the term exactly as written
 }
-v.mod <- c(gender = "female", employment = "employment", urbanicity = "urban_imp")   # modifier variables (names = model labels)
+v.mod <- c(gender = "female", age = "age_gp_profile",          # modifier variables (names = model labels)
+           employment = "employment", urbanicity = "urban_imp")
 t.mod <- map_chr(v.mod, term_of)                           # matching terms in M1
 t.mod                                                      # check the terms
 
-# Employment must be categorical, otherwise its interaction is linear (1 df).
-# Checked in both samples; factor, character or factor() in the formula are OK.
+# Age group and employment must be categorical, otherwise their interaction is
+# linear (1 df). Checked in both samples; factor, character or factor() in the
+# formula are OK.
 sapply(d.list, function(d) sapply(v.mod, function(v) class(d[[v]])[1]))   # class of each modifier, per sample
-emp_ok <- map_lgl(d.list, ~ !is.numeric(.x$employment) ||
-                            str_detect(t.mod[["employment"]], fixed("factor(")))   # TRUE if employment is categorical
-if (!all(emp_ok))
-  stop("employment is numeric in ", paste(names(emp_ok)[!emp_ok], collapse = ", "),
-       " and not wrapped in factor() in rhs_ctx: make it a factor first.")   # stop: a linear interaction would be wrong
+for (m in c("age", "employment")) {                          # the multi-category modifiers
+  ok <- map_lgl(d.list, ~ !is.numeric(.x[[v.mod[[m]]]]) ||
+                          str_detect(t.mod[[m]], fixed("factor(")))   # TRUE if categorical
+  if (!all(ok))
+    stop(v.mod[[m]], " is numeric in ", paste(names(ok)[!ok], collapse = ", "),
+         " and not wrapped in factor() in rhs_ctx: make it a factor first.")   # stop: a linear interaction would be wrong
+}
 
 # Formulas: base + one per modifier + all together
 int_of  <- function(mods) paste0("iwisescore:", t.mod[mods], collapse = " + ")   # "iwisescore:term1 + iwisescore:term2 ..."
 rhs_int <- c(base = rhs_ctx,                                                     # M1, no interaction
              map_chr(set_names(names(t.mod)), ~ paste(rhs_ctx, "+", int_of(.x))),   # M1 + one interaction each
-             all  = paste(rhs_ctx, "+", int_of(names(t.mod))))                   # M1 + all three interactions
-rhs_int                                                    # check: 5 formulas
+             all  = paste(rhs_ctx, "+", int_of(names(t.mod))))                   # M1 + all four interactions
+rhs_int                                                    # check: 6 formulas
 
 
 # ---- 4. FIT OR LOAD ---------------------------------------------------------
-# 5 models per outcome. Saved after every fit, so an interrupted run resumes.
+# 6 models per outcome. Saved after every fit, so an interrupted run resumes.
 # The file also stores the specification the models were fitted with
-# (spec.int). If formulas, random part, sample or weights changed, the script
-# stops instead of reusing old models. To force a refit: delete the .rds file.
+# (spec.int). If the random part, optimiser, sample or weights changed, the
+# script stops. If only some formulas changed (e.g. a new modifier was added),
+# saved models with an unchanged formula are kept and the others are refitted.
+# To force a full refit: delete the .rds file.
 f.int <- "models_cont_interactions.rds"                    # cache file for fitted models
 spec.now <- list(rhs_int = rhs_int, re = re, ctrl = ctrl,                     # current formulas, random part, optimiser
                  n = map_int(d.list, nrow),                                   # current sample sizes
@@ -236,24 +246,30 @@ if (file.exists(f.int)) {                                  # cache exists:
   if (is.null(spec.int)) {                                 #   older cache without a stored specification
     warning("Cache has no stored specification, so it cannot be verified. ",
             "Delete ", f.int, " if formulas or data changed since fitting.")
-  } else if (!isTRUE(all.equal(spec.int, spec.now))) {     #   specification changed since fitting
-    stop("Saved models do not match the current formulas/data. Delete ", f.int, " to refit.")
+  } else {
+    rest <- c("re", "ctrl", "n", "w")                      #   everything except the formulas
+    if (!isTRUE(all.equal(spec.int[rest], spec.now[rest])))
+      stop("Saved models do not match the current random part/optimiser/data. Delete ", f.int, " to refit.")
+    keep_same <- function(ints, outcome) {                 #   keep models whose formula is unchanged
+      ok <- map_lgl(names(ints), ~ identical(spec.int$rhs_int[.x], spec.now$rhs_int[.x]))
+      if (any(!ok)) message(outcome, ": formula changed, refitting ", paste(names(ints)[!ok], collapse = ", "))
+      ints[ok]
+    }
+    m.fl.int  <- keep_same(m.fl.int,  "FLI")
+    m.inc.int <- keep_same(m.inc.int, "Income")
   }
 }
 
-for (nm in names(rhs_int)) {                               # loop over the 5 specifications
+for (nm in names(rhs_int)) {                               # loop over the 6 specifications
   if (is.null(m.fl.int[[nm]])) {                           # fit FLI model only if missing
     message("FLI: ", nm);    m.fl.int[[nm]]  <- fit_clmm(d.fl.cc,  "FLI_3item", rhs_int[[nm]], re)
   }
   if (is.null(m.inc.int[[nm]])) {                          # fit income model only if missing
     message("Income: ", nm); m.inc.int[[nm]] <- fit_clmm(d.inc.cc, "INCOME_5",  rhs_int[[nm]], re)
   }
-  saveRDS(list(m.fl.int = m.fl.int, m.inc.int = m.inc.int, spec.int = spec.now), f.int)   # save models + spec (resumable)
+  tryCatch(saveRDS(list(m.fl.int = m.fl.int, m.inc.int = m.inc.int, spec.int = spec.now), f.int),
+           error = function(e) warning("Save failed after '", nm, "': ", conditionMessage(e)))   # keep fitting even if saving fails
 }
-
-getwd()                                         # is this the right folder?
-saveRDS(list(m.fl.int = m.fl.int, m.inc.int = m.inc.int, spec.int = spec.now),
-        "models_cont_interactions.rds")
 
 
 # Fit quality: every model should have converged = TRUE
@@ -264,19 +280,19 @@ print(as.data.frame(conv), digits = 4)                     # one row per model
 if (!all(conv$converged)) warning("Not all models converged: check `conv` before using the results.")
 
 # Random intercept and slope variances (and their correlation) per outcome
-map(list(FLI = m.fl.int$base, INC = m.inc.int$base), ~ VarCorr(.x))   # random-effect SDs + correlation, base models
+ map(list(FLI = m.fl.int$base, INC = m.inc.int$base), ~ VarCorr(.x))   # random-effect SDs + correlation, base models
 
 
 # ---- 5. STEP A: ONE AT A TIME (PRIMARY) -------------------------------------
-# LR test of each interaction block vs the base model; Holm over the 3 tests.
+# LR test of each interaction block vs the base model (unadjusted p-values).
+# The "all" row is the global test of Step B (Section 6a).
 # With N ~ 80,000 small p-values are expected: judge the size of the ORs
 # within groups (Section 7), not the p-value alone.
 lr_tab <- function(ints, outcome) {                        # LR table for one outcome
   imap_dfr(ints[names(ints) != "base"], function(m, nm) {  # each interaction model vs base
     r <- lr_test(ints$base, m)                             # LR test
     tibble(outcome = outcome, model = nm, LR = r[["LR"]], df = r[["df"]], p = r[["p"]])   # one row per model
-  }) %>%
-    mutate(p_holm = p.adjust(replace(p, model == "all", NA), "holm"))  # "all" = global test (Step B); Holm per outcome
+  })
 }
 lr.int <- bind_rows(lr_tab(m.fl.int, "FLI"), lr_tab(m.inc.int, "INC"))   # both outcomes in one table
 lr.int                                                     # print
@@ -309,7 +325,7 @@ ror %>%                                                     # ratio of ORs, side
 # ---- 7. IWISE ORs WITHIN MODIFIER GROUPS ------------------------------------
 # Main output for the paper (Knol & VanderWeele 2012): the IWISE OR within
 # each group, plus the ratio of ORs (ror above).
-mods <- names(t.mod)                                       # "gender", "employment", "urbanicity"
+mods <- names(t.mod)                                       # "gender", "age", "employment", "urbanicity"
 strat <- bind_rows(
   map_dfr(mods, ~ iwise_by_group(m.fl.int[[.x]],  .x, d.fl.cc,  "FLI, one at a time")),   # FLI, each modifier from its own model
   map_dfr(mods, ~ iwise_by_group(m.inc.int[[.x]], .x, d.inc.cc, "INC, one at a time")),   # income, same
@@ -317,18 +333,71 @@ strat <- bind_rows(
   map_dfr(mods, ~ iwise_by_group(m.inc.int$all,   .x, d.inc.cc, "INC, all together")))    # income, same
 strat %>% print(n = Inf)                                   # print all rows
 
-p.strat <- strat %>%
-  filter(str_detect(model, "one at a time")) %>%           # plot primary (one-at-a-time) results only
-  ggplot(aes(x = OR, xmin = lo, xmax = hi, y = group)) +   # OR and CI per group
-  geom_vline(xintercept = 1, colour = "grey60", linetype = 2) +   # OR = 1: no association
-  geom_pointrange(size = 0.3) +                            # point estimate + CI
-  facet_grid(modifier ~ model, scales = "free_y", space = "free_y") +   # rows = modifier, columns = outcome
-  scale_x_log10() +                                        # log scale: ORs symmetric around 1
-  labs(x = "Adjusted OR per 1-point IWISE increase (95% CI, log scale)",
-       y = "Modifier group") +                             # axis labels
-  theme_minimal()                                          # clean theme
-p.strat                                                    # show plot
-
-dir.create("figures", showWarnings = FALSE)                # create figures folder if missing
-ggsave("figures/interactions_iwise_cont.png", p.strat, width = 9, height = 7, dpi = 300, bg = "white")   # save figure
 saveRDS(list(lr.int = lr.int, ror = ror, strat = strat), "interaction_results_cont.rds")   # save result tables
+
+# ---- 7b. FIGURE: IWISE OR WITHIN MODIFIER GROUPS ----------------------------
+# Same style as Figure S1 (08.4): one row per group, lavender stripes,
+# black points and CIs, OR value on the right, FLI and income side by side.
+
+# Settings as in 08.4 (skip if they are already defined in this session)
+font       <- "Times New Roman"                                # same font as 08.2 / 08.4
+col_purple <- "#381a61"                                        # dark purple of the Archambault scheme
+col_stripe <- colorRampPalette(c("white", col_purple))(100)[12]   # very light lavender stripes (higher number = stronger)
+# col_stripe <- "#EEF1FA"                                      # back to the light blue: remove the # here, delete the line above
+theme_set(theme_minimal(base_size = 12, base_family = font) +  # same base theme as 08.4
+            theme(panel.grid  = element_blank(),
+                  plot.title  = element_text(colour = "black", face = "bold", size = 14),
+                  axis.title  = element_text(colour = "grey30", size = 10),
+                  strip.text  = element_text(colour = "black", face = "bold", size = 13, hjust = 0),
+                  axis.text.y = element_text(size = 11, colour = "grey15"),
+                  axis.line.x = element_line(colour = "grey70"),
+                  panel.spacing = unit(1.5, "lines"),
+                  plot.caption  = element_text(hjust = 0, size = 9, colour = "grey30")))
+save_fig <- function(file, plot, width, height, scale = 1) {   # 600 dpi PNG with ragg, as in 08.4
+  ggsave(file.path("figures", file), plot, width = width, height = height, scale = scale,
+         dpi = 600, bg = "white", device = ragg::agg_png)
+}
+x_room <- function(lo, hi, share) {                            # as in 08.4: CIs use `share` of the width
+  r <- log(c(min(lo, 1), max(hi, 1)))                          # data range on the log scale, always incl. OR = 1
+  exp(c(r[1] - 0.02 * diff(r), r[1] + diff(r) / share))        # small margin left, text space right
+}
+
+# Rows: a heading per modifier, then its groups (indented), top to bottom
+mod_lab <- c(gender = "Gender", age = "Age group", employment = "Employment", urbanicity = "Urbanicity")
+grp <- strat %>%
+  filter(str_detect(model, "one at a time")) %>%               # primary results only
+  mutate(out   = if_else(str_starts(model, "FLI"), "Financial Life Index", "Income quintile"),
+         label = paste0("    ", str_remove(group, "^.* = ") %>%       # "female = Male (ref)" -> "    Male (ref.)"
+                                str_replace("\\(ref\\)", "(ref.)")))
+
+row_order <- grp %>%                                           # headings + groups in table order
+  distinct(modifier, label) %>%
+  group_by(modifier) %>%
+  group_modify(~ add_row(.x, label = mod_lab[[.y$modifier]], .before = 1)) %>%   # heading first
+  ungroup() %>%
+  mutate(modifier = factor(modifier, levels = names(mod_lab))) %>%
+  arrange(modifier)
+grp <- mutate(grp, label = factor(label, levels = rev(row_order$label)))   # first row on top
+
+stripe_rows <- seq(nrow(row_order), 1, by = -2)                # every second row, from the top (as Figure S1)
+
+x_lim <- x_room(grp$lo, grp$hi, 0.85)                          # CIs in the left 85%, values on the right
+
+p.strat <- ggplot(grp, aes(OR, label)) +                       # x = OR, y = group
+  geom_blank() +                                               # sets up the axes before the stripes
+  annotate("rect", xmin = 1e-3, xmax = 1e3,                    # alternating row stripes (as Figure S1)
+           ymin = stripe_rows - 0.5, ymax = stripe_rows + 0.5, fill = col_stripe) +
+  geom_vline(xintercept = 1, linetype = "dashed", colour = "grey40") +   # no association
+  geom_linerange(aes(xmin = lo, xmax = hi), colour = "black", linewidth = 0.6) +   # 95% CI
+  geom_point(size = 2.4, colour = "black") +                   # OR
+  geom_text(aes(x = Inf, label = sprintf("%.3f", OR)),         # OR value on the right
+            hjust = 1.2, size = 3.6, family = font) +
+  scale_x_log10(breaks = scales::breaks_pretty(n = 4)) +       # log scale, a few readable ticks
+  scale_y_discrete(drop = FALSE) +                             # keep the heading rows (no data)
+  coord_cartesian(xlim = x_lim) +                              # fixed range, values fit on the right
+  facet_wrap(~ out) +                                          # FLI and income side by side
+  labs(x = "IWISE odds ratio per 1-point increase, log scale, 95% CI", y = NULL) +
+  theme(axis.text.y = element_text(hjust = 0))                 # left-aligned, so groups are indented
+p.strat                                                        # show the figure
+dir.create("figures", showWarnings = FALSE)                    # create figures folder if missing
+save_fig("interactions_iwise_cont.png", p.strat, width = 6.3, height = 5.4, scale = 1.6)   # page width; taller for 16 rows
