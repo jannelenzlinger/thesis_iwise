@@ -298,29 +298,14 @@ lr.int <- bind_rows(lr_tab(m.fl.int, "FLI"), lr_tab(m.inc.int, "INC"))   # both 
 lr.int                                                     # print
 
 
-# ---- 6. STEP B: ALL TOGETHER (SENSITIVITY) ----------------------------------
-# 6a. Global chunk test = the "all" row of lr.int (all interaction terms at once).
-lr.int %>% filter(model == "all")                          # global test, both outcomes
-
-# 6b. Each block within the all-together model (adjusted for the others)
-round(sapply(t.mod, function(tm) wald_block(m.fl.int$all,  tm)), 4)   # FLI
-round(sapply(t.mod, function(tm) wald_block(m.inc.int$all, tm)), 4)   # income
-
-# 6c. Do the ratio of ORs change between one-at-a-time and all-together?
-#     Large changes = the modifications overlap (e.g. gender vs employment).
-int_or <- function(ints, outcome) {                        # ratio-of-OR table for one outcome
-  imap_dfr(ints[names(ints) != "base"], ~ tidy_or(.x, .y)) %>%   # fixed effects of all interaction models
-    filter(str_detect(term, fixed(":")), str_detect(term, "iwisescore")) %>%   # keep IWISE interactions only
-    mutate(outcome = outcome,                              # outcome label
-           approach = if_else(model == "all", "all together", "one at a time"))   # which approach
+# ---- 6. RATIO OF ORs (INTERACTION TERMS) ------------------------------------
+int_or <- function(ints, outcome) {
+  imap_dfr(ints[names(ints) != "base"], ~ tidy_or(.x, .y)) %>%
+    filter(str_detect(term, fixed(":")), str_detect(term, "iwisescore")) %>%
+    mutate(outcome = outcome)
 }
-ror <- bind_rows(int_or(m.fl.int, "FLI"), int_or(m.inc.int, "INC"))   # both outcomes
-ror %>%                                                     # ratio of ORs, side by side
-  select(outcome, term, approach, OR) %>%                  # columns needed
-  pivot_wider(names_from = approach, values_from = OR) %>% # one column per approach
-  mutate(change_pct = 100 * (`all together` / `one at a time` - 1)) %>%   # % change when adjusting for other interactions
-  print(n = Inf)                                           # print all rows
-
+ror <- bind_rows(int_or(m.fl.int, "FLI"), int_or(m.inc.int, "INC"))
+ror %>% select(outcome, model, term, OR, lo, hi, p) %>% print(n = Inf)
 
 # ---- 7. IWISE ORs WITHIN MODIFIER GROUPS ------------------------------------
 # Main output for the paper (Knol & VanderWeele 2012): the IWISE OR within
@@ -328,9 +313,7 @@ ror %>%                                                     # ratio of ORs, side
 mods <- names(t.mod)                                       # "gender", "age", "employment", "urbanicity"
 strat <- bind_rows(
   map_dfr(mods, ~ iwise_by_group(m.fl.int[[.x]],  .x, d.fl.cc,  "FLI, one at a time")),   # FLI, each modifier from its own model
-  map_dfr(mods, ~ iwise_by_group(m.inc.int[[.x]], .x, d.inc.cc, "INC, one at a time")),   # income, same
-  map_dfr(mods, ~ iwise_by_group(m.fl.int$all,    .x, d.fl.cc,  "FLI, all together")),    # FLI, all from the joint model
-  map_dfr(mods, ~ iwise_by_group(m.inc.int$all,   .x, d.inc.cc, "INC, all together")))    # income, same
+  map_dfr(mods, ~ iwise_by_group(m.inc.int[[.x]], .x, d.inc.cc, "INC, one at a time")))   # income, same
 strat %>% print(n = Inf)                                   # print all rows
 
 saveRDS(list(lr.int = lr.int, ror = ror, strat = strat), "interaction_results_cont.rds")   # save result tables
