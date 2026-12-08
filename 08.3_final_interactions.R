@@ -223,9 +223,9 @@ for (m in c("age", "employment")) {                          # the multi-categor
 # Formulas: base + one per modifier + all together
 int_of  <- function(mods) paste0("iwisescore:", t.mod[mods], collapse = " + ")   # "iwisescore:term1 + iwisescore:term2 ..."
 rhs_int <- c(base = rhs_ctx,                                                     # M1, no interaction
-             map_chr(set_names(names(t.mod)), ~ paste(rhs_ctx, "+", int_of(.x))),   # M1 + one interaction each
-             all  = paste(rhs_ctx, "+", int_of(names(t.mod))))                   # M1 + all four interactions
-rhs_int                                                    # check: 6 formulas
+             map_chr(set_names(names(t.mod)), ~ paste(rhs_ctx, "+", int_of(.x))))   # M1 + one interaction each
+# No "all" (all four interactions together): that model did not converge, so it is not fitted.
+rhs_int                                                    # check: 5 formulas
 
 
 # ---- 4. FIT OR LOAD ---------------------------------------------------------
@@ -260,15 +260,30 @@ if (file.exists(f.int)) {                                  # cache exists:
   }
 }
 
-for (nm in names(rhs_int)) {                               # loop over the 6 specifications
-  if (is.null(m.fl.int[[nm]])) {                           # fit FLI model only if missing
-    message("FLI: ", nm);    m.fl.int[[nm]]  <- fit_clmm(d.fl.cc,  "FLI_3item", rhs_int[[nm]], re)
+# Fit missing models, or only load the saved ones.
+fit_missing <- FALSE                                       # FALSE = load only, never fit; TRUE = fit models that are missing
+
+m.fl.int  <- m.fl.int[intersect(names(rhs_int), names(m.fl.int))]    # keep current models only (drops e.g. an old "all")
+m.inc.int <- m.inc.int[intersect(names(rhs_int), names(m.inc.int))]
+miss <- c(paste0("FLI: ",    setdiff(names(rhs_int), names(m.fl.int))),   # models not in the saved file
+          paste0("Income: ", setdiff(names(rhs_int), names(m.inc.int))))
+miss <- miss[!str_ends(miss, ": ")]                        # drop empty entries
+message("Loaded FLI: ", paste(names(m.fl.int), collapse = ", "),
+        " | Income: ", paste(names(m.inc.int), collapse = ", "))
+
+if (!fit_missing) {
+  if (length(miss)) warning("Not fitted (fit_missing = FALSE): ", paste(miss, collapse = "; "))
+} else {
+  for (nm in names(rhs_int)) {                             # loop over the 5 specifications
+    if (is.null(m.fl.int[[nm]])) {                         # fit FLI model only if missing
+      message("FLI: ", nm);    m.fl.int[[nm]]  <- fit_clmm(d.fl.cc,  "FLI_3item", rhs_int[[nm]], re)
+    }
+    if (is.null(m.inc.int[[nm]])) {                        # fit income model only if missing
+      message("Income: ", nm); m.inc.int[[nm]] <- fit_clmm(d.inc.cc, "INCOME_5",  rhs_int[[nm]], re)
+    }
+    tryCatch(saveRDS(list(m.fl.int = m.fl.int, m.inc.int = m.inc.int, spec.int = spec.now), f.int),
+             error = function(e) warning("Save failed after '", nm, "': ", conditionMessage(e)))   # keep fitting even if saving fails
   }
-  if (is.null(m.inc.int[[nm]])) {                          # fit income model only if missing
-    message("Income: ", nm); m.inc.int[[nm]] <- fit_clmm(d.inc.cc, "INCOME_5",  rhs_int[[nm]], re)
-  }
-  tryCatch(saveRDS(list(m.fl.int = m.fl.int, m.inc.int = m.inc.int, spec.int = spec.now), f.int),
-           error = function(e) warning("Save failed after '", nm, "': ", conditionMessage(e)))   # keep fitting even if saving fails
 }
 
 
@@ -280,7 +295,7 @@ print(as.data.frame(conv), digits = 4)                     # one row per model
 if (!all(conv$converged)) warning("Not all models converged: check `conv` before using the results.")
 
 # Random intercept and slope variances (and their correlation) per outcome
- map(list(FLI = m.fl.int$base, INC = m.inc.int$base), ~ VarCorr(.x))   # random-effect SDs + correlation, base models
+map(list(FLI = m.fl.int$base, INC = m.inc.int$base), ~ VarCorr(.x))   # random-effect SDs + correlation, base models
 
 
 # ---- 5. STEP A: ONE AT A TIME (PRIMARY) -------------------------------------
@@ -323,7 +338,7 @@ saveRDS(list(lr.int = lr.int, ror = ror, strat = strat), "interaction_results_co
 # black points and CIs, OR value on the right, FLI and income side by side.
 
 # Settings as in 08.4 (skip if they are already defined in this session)
-font       <- "Times New Roman"                                # same font as 08.2 / 08.4
+font       <- "sans"                                # same font as 08.2 / 08.4
 col_purple <- "#381a61"                                        # dark purple of the Archambault scheme
 col_stripe <- colorRampPalette(c("white", col_purple))(100)[12]   # very light lavender stripes (higher number = stronger)
 # col_stripe <- "#EEF1FA"                                      # back to the light blue: remove the # here, delete the line above
@@ -350,8 +365,8 @@ mod_lab <- c(gender = "Gender", age = "Age group", employment = "Employment", ur
 grp <- strat %>%
   filter(str_detect(model, "one at a time")) %>%               # primary results only
   mutate(out   = if_else(str_starts(model, "FLI"), "Financial Life Index", "Income quintile"),
-         label = paste0("    ", str_remove(group, "^.* = ") %>%       # "female = Male (ref)" -> "    Male (ref.)"
-                                str_replace("\\(ref\\)", "(ref.)")))
+                  label = paste0("    ", str_remove(group, "^.* = ") %>%       # "female = Male (ref)" -> "    Male"
+                                str_remove(" \\(ref\\)")))            # drop "(ref)" behind the reference groups
 
 row_order <- grp %>%                                           # headings + groups in table order
   distinct(modifier, label) %>%
@@ -383,4 +398,4 @@ p.strat <- ggplot(grp, aes(OR, label)) +                       # x = OR, y = gro
   theme(axis.text.y = element_text(hjust = 0))                 # left-aligned, so groups are indented
 p.strat                                                        # show the figure
 dir.create("figures", showWarnings = FALSE)                    # create figures folder if missing
-save_fig("interactions_iwise_cont.png", p.strat, width = 6.3, height = 5.4, scale = 1.6)   # page width; taller for 16 rows
+save_fig("fig6_interactions_iwise.png", p.strat, width = 6.3, height = 5.4, scale = 1.6)   # page width; taller for 16 rows

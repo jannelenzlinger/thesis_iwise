@@ -6,20 +6,26 @@
 #   1  Data and final models (models_final.rds)
 #   2  Settings: font, colours, theme, helpers
 #   3  Figure 1: predicted probabilities at IWISE 0, 12, 24, 36 (reference person)
+#   4  Figure 2: 
 #   4  Figure 2: IWISE OR overall, with 95% CI and the range across country-years
 #   5  Figure 3: IWISE OR for every country-year (all labelled, page width)
 #   6  Figure 4: IWISE OR across country income groups
 #   7  Figure 5: individual-level covariates, OR with 95% CI
 #   8  Check: refit with IWISE in 12-point steps, compare with exp(12 * beta)
+#   9  Figure: heatmap FLI x income quintile
 #
 #   Models: m.fl.1 and m.inc.1 (fully adjusted, random intercept + IWISE slope)
 #           for Figures 1-5. All four models for the check in Section 8.
 #   Saves:  figures/fig1_pred_probs.png, fig2_iwise_overall.png,
 #           fig3_iwise_by_country.png, fig4_iwise_by_income_group.png,
-#           fig5_covariates.png
+#           fig5_covariates.png, fig_fli_income_heatmap.png,
+#           fig_fli_income_heatmap_small.png
 #           pred_probs.csv, iwise_by_country.csv, check_iwise12.csv
 #           models_iwise12.rds (Section 8, slow: ~2 h per adjusted model)
 #   All figures: 600 dpi PNG via ragg (keeps the font, sharp text).
+#
+#   Run from a fresh R session (Session -> Restart R). Do not install packages
+#   in the middle of the script: it can mix package versions in memory.
 # =============================================================================
 
 
@@ -29,8 +35,9 @@ library(tidyr)                                  # pivot_wider()
 library(ggplot2)                                # figures
 library(patchwork)                              # combine figures side by side (p1 | p2)
 library(ordinal)                                # clmm(), ranef(), condVar()
-library(future)                                 # parallel refits (Section 8)
+library(future)                                 # parallel refits
 library(furrr)                                  # future_imap()
+library(wCorr)                                  # weighted Spearman correlation (heatmap)
 # ragg is used through ragg::agg_png (install.packages("ragg") if missing)
 
 
@@ -61,26 +68,26 @@ mods <- list(FLI = fits$m.fl.1, Income = fits$m.inc.1)      # the adjusted model
 # ---- 2. SETTINGS ------------------------------------------------------------
 dir.create("figures", showWarnings = FALSE)                 # output folder
 
-iwise_vals <- c(0, 12, 24, 36)                  # IWISE values for Figure 1 (12-point steps, 36 = maximum)
-or_unit    <- 1                                 # Figures 2-4: OR per 1 point (12 = per 12 points)
-font       <- "Times New Roman"                 # "" = R default
+iwise_vals <- c(0, 12, 24, 36)                  # IWISE values for predicted probabilities (12-point steps)
+or_unit    <- 1                                 # OR per 1 point (12 = per 12 points)
+font       <- "sans"                            # "" = R default
 
-# Reference person for Figure 1: every factor at its reference level and every
-# centred covariate at 0 (= sample average). Non-zero values of uncentred
-# covariates go here. bas_rate_pp = 0 means no change in SDG 6.1.
+# Reference person: every factor at its reference level and every centred
+# covariate at 0 (= sample average). Non-zero values of uncentred covariates
+# go here. bas_rate_pp = 0 means no change in SDG 6.1.
 # INDEX_FS is NOT centred: 0 = the lowest Food & Shelter score.
 # For an average person use: c(INDEX_FS = mean(d.fl$INDEX_FS))
 ref_values <- c(INDEX_FS = 0)
 
 # Colours: MetBrewer "Archambault" (MetBrewer::MetPalettes$Archambault[[1]])
-col_cat    <- c("#ab3329", "#ed968c", "#f9d14a", "#88a0dc", "#381a61")  # Fig 1: 5 categories, lowest -> highest
-col_head   <- "black"                                       # plot titles
-col_blue   <- col_cat[4]                                    # Fig 2-3: light blue of the scheme
-blue_tint  <- colorRampPalette(c("white", col_blue))(100)   # lighter versions of the blue
-blue_shade <- colorRampPalette(c(col_blue, "black"))(100)   # darker versions of the blue
-col_purple <- col_cat[5]                                    # Fig 4: dark purple of the scheme
+col_cat     <- c("#ab3329", "#ed968c", "#f9d14a", "#88a0dc", "#381a61")  # 5 categories, lowest -> highest
+col_head    <- "black"                                      # plot titles
+col_blue    <- col_cat[4]                                   # light blue of the scheme
+blue_tint   <- colorRampPalette(c("white", col_blue))(100)  # lighter versions of the blue
+blue_shade  <- colorRampPalette(c(col_blue, "black"))(100)  # darker versions of the blue
+col_purple  <- col_cat[5]                                   # dark purple of the scheme
 purple_tint <- colorRampPalette(c("white", col_purple))(100)   # lighter versions of the purple
-col_stripe <- "#EEF1FA"                                     # Fig 5: very light blue row stripes
+col_stripe  <- "#EEF1FA"                                    # very light blue row stripes
 
 theme_set(theme_minimal(base_size = 12, base_family = font) +
             theme(panel.grid = element_blank(),
@@ -109,13 +116,73 @@ text_on <- function(fill) {
 
 # Save every figure the same way: 600 dpi PNG with ragg (sharp, keeps the font).
 # width = page_w: the figure fills the text width without Word shrinking it.
-# scale = 1.6: the canvas is 1.6x larger (10 x ... inches), so the layout looks
-# like your earlier 10-inch versions; text keeps its proportions.
-page_w <- 6.3                                   # text width of the page in inches (A4, 2.5 cm margins); adjust to your template
+page_w <- 6.3                                   # text width of the page in inches (A4, 2.5 cm margins)
 save_fig <- function(file, plot, width, height, scale = 1) {
   ggsave(file.path("figures", file), plot, width = width, height = height, scale = scale,
          dpi = 600, bg = "white", device = ragg::agg_png)
 }
+
+
+# ==== SECTIONS 3-8 OF YOUR SCRIPT GO HERE (unchanged) ========================
+
+
+# ---- 9. FIGURE: HEATMAP FLI x INCOME QUINTILE -------------------------------
+# Tile colour = share of each FLI category WITHIN an income quintile
+# (weighted with projection weights, as in Tables 1-3; each column sums to 100%).
+# Sample: FLI analysis sample (d.fl, complete cases), respondents with an
+# income quintile. One hue, light -> dark. Also works at half page width.
+d.both <- d.fl %>%
+  filter(!is.na(INCOME_5)) %>%                              # FLI sample with an income quintile
+  mutate(INCOME_5 = factor(INCOME_5, ordered = TRUE))       # quintile as ordered categories
+n_both <- nrow(d.both)
+n_both                                                      # check: sample size (goes into the caption)
+
+tab_fi <- d.both %>%
+  count(INCOME_5, FLI_3item, wt = projectionwgt_svy_yr) %>%   # weighted count per combination
+  group_by(INCOME_5) %>%
+  mutate(share = n / sum(n)) %>%                            # share within each quintile
+  ungroup()
+
+rho <- weightedCorr(as.integer(d.both$FLI_3item), as.integer(d.both$INCOME_5),
+                    method = "Spearman", weights = d.both$projectionwgt_svy_yr)   # weighted rank correlation
+rho
+
+# Colours
+heat_lo  <- purple_tint[10]                                 # light purple = small share (visible on white)
+heat_hi  <- col_purple                                      # dark purple = large share
+heat_lim <- c(0, max(tab_fi$share))                         # colour scale from 0 to the largest share
+heat_col <- scales::col_numeric(c(heat_lo, heat_hi), domain = heat_lim)   # same mapping as the fill scale
+tab_fi   <- mutate(tab_fi, txt_col = text_on(heat_col(share)))            # readable text on each tile
+
+# Plot
+p.fi_heat <- ggplot(tab_fi, aes(INCOME_5, FLI_3item, fill = share)) +
+  geom_tile(colour = "white", linewidth = 0.8) +            # white gaps between tiles
+  geom_text(aes(label = pct(share), colour = txt_col), size = 3.4, family = font) +
+  scale_fill_gradient(low = heat_lo, high = heat_hi, limits = heat_lim,
+                      labels = pct, name = "Share within quintile") +
+  scale_colour_identity() +                                 # use the colours in txt_col as they are
+  scale_x_discrete(labels = function(x) paste0("Q", seq_along(x)), expand = c(0, 0)) +   # Q1 ... Q5
+  scale_y_discrete(expand = c(0, 0)) +
+  labs(x = "Income quintile", y = "Financial Life Index",
+       caption = sprintf(paste0("Q1 = poorest, Q5 = richest; each column sums to 100%%.\n",
+                                "Weighted with projection weights; n = %s. Spearman's rho = %.2f"),
+                         format(n_both, big.mark = ","), rho)) +
+  coord_fixed() +                                           # square tiles at any size
+  theme_minimal(base_family = font) +
+  theme(panel.grid        = element_blank(),
+        axis.text         = element_text(size = 11, colour = "black"),
+        axis.title        = element_text(size = 11, colour = "black"),
+        plot.caption      = element_text(hjust = 0.5, face = "italic", size = 10),
+        legend.position   = "bottom",                       # below: keeps the figure narrow
+        legend.title      = element_text(size = 10, vjust = 0.8),
+        legend.text       = element_text(size = 9),
+        legend.key.width  = unit(1.2, "cm"),                # wide, short colour bar
+        legend.key.height = unit(0.3, "cm"))
+p.fi_heat
+
+save_fig("fig_fli_income_heatmap.png",       p.fi_heat, width = page_w,     height = 4.2, scale = 1.4)   # full page width
+save_fig("fig_fli_income_heatmap_small.png", p.fi_heat, width = page_w / 2, height = 3.6, scale = 1.4)   # half page width
+
 
 
 # ---- 3. FIGURE 1: PREDICTED PROBABILITIES (12-POINT STEPS) ------------------
@@ -173,6 +240,15 @@ plot_probs <- function(outcome, title, legend_labels, first_lab, last_lab) {
           plot.caption = element_text(hjust = 0.5, face = "italic", size = 10)) +
     guides(fill = guide_legend(nrow = 1, keywidth = 0.6, keyheight = 0.6))
 }
+
+# Figure 1, stacked version: FLI on top, income quintile below
+p1_stacked <- plot_probs("FLI",    "Financial Life Index category", c("0", "25", "50", "75", "100"),
+                         "Lowest category (0)", "Highest category (100)") /    # / = on top of each other
+              plot_probs("Income", "Income quintile", paste0("Q", 1:5),
+                         "Poorest quintile", "Richest quintile")
+p1_stacked
+ggsave("figures/fig1_pred_probs_stacked.png", p1_stacked, width = 7, height = 8, dpi = 600,
+       bg = "white", device = ragg::agg_png)               # narrower and taller than the side-by-side version
 
 p1 <- plot_probs("FLI",    "Financial Life Index category", c("0", "25", "50", "75", "100"),
                  "Lowest category (0)", "Highest category (100)") |   # side by side
@@ -341,6 +417,7 @@ save_fig("fig4_iwise_by_income_group_qual.png", p4, width = page_w, height = 2.8
 # Names = coefficient names in the model, values = labels in the figure (top to bottom).
 # INDEX_FS is left out: uncomment its line to show it.
 cov_labels <- c(
+  "iwisescore"                     = "IWISE score, +12 point",
   "femaleFemale"                   = "Female (vs male)",
   "urban_impPeri-urban/urban"      = "Peri-urban/urban (vs rural)",
   "age_gp_profile25-34"            = "Age 25-34 (vs 15-24)",
@@ -354,7 +431,7 @@ cov_labels <- c(
   "employmentOut of workforce"     = "Out of workforce",
   "educationSecondary"             = "Secondary (vs elementary)",
   "educationCollege"               = "College"
-  # , "INDEX_FS"                   = "Food & Shelter index, +1 point"
+  , "INDEX_FS"                   = "Food & Shelter index, +1 point"
 )
 
 cov_or <- bind_rows(lapply(mods, function(m) {
@@ -363,10 +440,10 @@ cov_or <- bind_rows(lapply(mods, function(m) {
   if (length(miss)) stop("Not in the model: ", paste(miss, collapse = ", "))   # check the names
   tibble(term = names(cov_labels), b = cf[term, "Estimate"], se = cf[term, "Std. Error"])
 }), .id = "outcome") %>%
-  mutate(OR = exp(b), lo = exp(b - 1.96 * se), hi = exp(b + 1.96 * se),        # 95% Wald CI
+    mutate(k  = ifelse(term == "iwisescore", 12, 1),                             # IWISE per 12 points, rest per 1 unit
+         OR = exp(k * b), lo = exp(k * (b - 1.96 * se)), hi = exp(k * (b + 1.96 * se)),   # 95% Wald CI
          label = factor(cov_labels[term], levels = rev(cov_labels)),          # first label on top
          outcome = recode(outcome, FLI = "Financial Life Index", Income = "Income quintile"))
-
 stripe_rows <- tibble(y = seq(length(cov_labels), 1, by = -2))   # every second row, from the top
 
 p5 <- ggplot(cov_or, aes(OR, label)) +
@@ -376,7 +453,7 @@ p5 <- ggplot(cov_or, aes(OR, label)) +
   geom_vline(xintercept = 1, linetype = "dashed", colour = "grey40") +    # no association
   geom_linerange(aes(xmin = lo, xmax = hi), colour = "black", linewidth = 0.6) +   # 95% CI
   geom_point(size = 2.4, colour = "black") +                # OR
-  geom_text(aes(x = Inf, label = sprintf("%.2f", OR)), hjust = 1.2, size = 3.6, family = font) +   # OR value on the right
+  geom_text(aes(x = Inf, label = sprintf("%.3f", OR)), hjust = 1.2, size = 3.6, family = font) +   # OR value on the right
   scale_x_log10(breaks = c(0.5, 1, 2, 4), labels = c("0.5", "1", "2", "4")) +
   coord_cartesian(xlim = c(0.35, 10)) +                     # room on the right for the values
   facet_wrap(~ outcome) +
@@ -386,7 +463,7 @@ p5 <- ggplot(cov_or, aes(OR, label)) +
         axis.line.x   = element_line(colour = "grey70"),
         panel.spacing = unit(1.5, "lines"))
 p5
-save_fig("fig5_covariatesc_qual.png", p5, width = page_w, height = 4.1, scale = 1.6)   # page width; same look as 10 x 6.5
+save_fig("fig5_covariates_association.png", p5, width = page_w, height = 4.1, scale = 1.6)   # page width; same look as 10 x 6.5
 
 
 # ---- 8. CHECK: REFIT WITH IWISE IN 12-POINT STEPS ---------------------------
@@ -456,3 +533,75 @@ write.csv(check12, "check_iwise12.csv", row.names = FALSE)
 # Read: OR, CI and SD columns should agree to about 3 decimals, logLik to
 # about 0.1, max_prob_diff < 0.001. Larger differences: check the optimiser
 # message of both fits (Section 1 and here).
+
+
+
+theme_hist <- theme_minimal(base_size = 14, base_family = font) +
+  theme(panel.grid          = element_blank(),
+        panel.grid.major.y  = element_line(colour = "grey90", linewidth = 0.3),
+        axis.line.x         = element_line(colour = "black"),
+        axis.ticks.x        = element_line(colour = "black"),
+        axis.text           = element_text(colour = "black", size = 12),
+        axis.title          = element_text(colour = "black", size = 13),
+        plot.title          = element_text(colour = "black", face = "bold", size = 15, hjust = 0.5),
+        plot.title.position = "plot")                        # title centred over the whole figure
+
+y_counts <- scale_y_continuous(labels = scales::label_comma(),
+                               expand = expansion(mult = c(0, 0.05)))
+
+save_fig <- function(file, plot, width, height) {            # 600 dpi PNG, same device as Figure 1
+  ggsave(file.path("figures", file), plot, width = width, height = height,
+         dpi = 600, bg = "white", device = ragg::agg_png)
+}
+
+# IWISE histogram for one sample
+hist_iwise <- function(d, title) {
+  ggplot(d, aes(iwisescore)) +
+    geom_histogram(binwidth = 1, boundary = -0.5, fill = col_iw,
+                   colour = "white", linewidth = 0.2) +      # one bar per score
+    geom_vline(xintercept = 12, linetype = "dashed", colour = "grey30", linewidth = 0.6) +   # cut-off
+    scale_x_continuous(breaks = seq(0, 36, 6), expand = c(0.01, 0)) +
+    y_counts +
+    labs(title = title, x = "IWISE score (0–36)", y = "Number of respondents") +
+    theme_hist
+}
+
+# 1. IWISE, FLI sample
+p_iw_fl  <- hist_iwise(d.fl,  "IWISE score: FLI sample")
+
+# 2. IWISE, income quintile sample
+p_iw_inc <- hist_iwise(d.inc, "IWISE score: income quintile sample")
+
+# 3. FLI categories (FLI sample)
+p_fl <- ggplot(d.fl, aes(factor(FLI_3item), fill = factor(FLI_3item))) +
+  geom_bar(width = 0.75) +
+  scale_fill_manual(values = col_cat, guide = "none") +
+  y_counts +
+  labs(title = "Financial Life Index", x = "Category", y = "Number of respondents") +
+  theme_hist
+
+# 4. Income quintiles (income quintile sample)
+p_inc <- ggplot(d.inc, aes(factor(INCOME_5), fill = factor(INCOME_5))) +
+  geom_bar(width = 0.75) +
+  scale_fill_manual(values = col_cat, guide = "none") +
+  scale_x_discrete(labels = paste0("Q", 1:5)) +
+  y_counts +
+  labs(title = "Income quintile", x = "Quintile", y = "Number of respondents") +
+  theme_hist
+
+
+p_iw_fl
+p_iw_inc
+p_fl
+p_inc
+
+
+# Separate files
+save_fig("hist_iwise_fli.png",    p_iw_fl,  width = 7, height = 4)
+save_fig("hist_iwise_income.png", p_iw_inc, width = 7, height = 4)
+save_fig("hist_fli.png",          p_fl,     width = 6, height = 4)
+save_fig("hist_income.png",       p_inc,    width = 6, height = 4)
+
+# Combined: left = FLI sample, right = income quintile sample
+p_all <- (p_iw_fl | p_iw_inc) / (p_fl | p_inc)
+save_fig("hist_by_sample.png", p_all, width = 13, height = 8)
