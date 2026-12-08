@@ -24,10 +24,10 @@ dir.create("figures", showWarnings = FALSE)                    # output folder f
 dir.create("tables",  showWarnings = FALSE)                    # output folder for tables
 
 dash <- intToUtf8(8211)                                        # en dash (–), built from its code number: safe in any file encoding
-fmt  <- function(OR, lo, hi) enc2utf8(sprintf("%.2f (%.2f%s%.2f)", OR, lo, dash, hi))   # "0.94 (0.93–0.95)", marked as UTF-8
+fmt  <- function(OR, lo, hi) enc2utf8(sprintf("%.3f (%.3f%s%.3f)", OR, lo, dash, hi)) 
 
 or_unit <- 1                                                   # continuous IWISE: OR per 1 point, as in 08.2 (10 = per 10 points)
-font    <- "Times New Roman"                                   # same font as 08.2
+font    <- "sans"                                   # same font as 08.2
 
 # Colours: MetBrewer "Archambault", as in 08.2
 col_cat    <- c("#ab3329", "#ed968c", "#f9d14a", "#88a0dc", "#381a61")   # full palette as in 08.2 (lowest -> highest)
@@ -71,7 +71,7 @@ fli_lab <- c("2319" = "Living comfortably on present income",   # key = item num
              "30"   = "Satisfied with standard of living",
              "31"   = "Standard of living getting better")
 
-fmt <- function(OR, lo, hi) sprintf("%.2f (%.2f–%.2f)", OR, lo, hi)   # "0.95 (0.93–0.97)"
+fmt <- function(OR, lo, hi) sprintf("%.3f (%.3f–%.3f)", OR, lo, hi) 
 
 
 # ---- 2. DATA ----------------------------------------------------------------
@@ -165,7 +165,7 @@ pS1 <- ggplot(items, aes(OR, label)) +                         # x = OR, y = ite
   geom_vline(xintercept = 1, linetype = "dashed", colour = "grey40") +   # no association
   geom_linerange(aes(xmin = lo, xmax = hi), colour = "black", linewidth = 0.6) +   # 95% CI
   geom_point(size = 2.4, colour = "black") +                   # OR
-  geom_text(aes(x = Inf, label = sprintf("%.2f", OR)),         # OR value on the right
+  geom_text(aes(x = Inf, label = sprintf("%.3f", OR)),         # OR value on the right
             hjust = 1.2, size = 3.6, family = font) +
   scale_x_log10(breaks = scales::breaks_pretty(n = 4)) +       # log scale, a few readable ticks
   coord_cartesian(xlim = x_lim) +                              # fixed range, values fit on the right
@@ -173,7 +173,7 @@ pS1 <- ggplot(items, aes(OR, label)) +                         # x = OR, y = ite
   labs(x = "Odds ratio per 1-point increase in item score (0–3), log scale, 95% CI",
        y = NULL)
 pS1                                                            # show the figure
-save_fig("fig7_iwise_items.png", pS1, width = 6.3, height = 4.1, scale = 1.6)   # page width, same look as Figure 5
+save_fig("fig7_sensitivity_iwise_items.png", pS1, width = 6.3, height = 4.1, scale = 1.6)   # page width, same look as Figure 5
 
 
 
@@ -195,7 +195,7 @@ pS2 <- ggplot(fli, aes(OR, label)) +                           # x = OR, y = out
   geom_vline(xintercept = 1, linetype = "dashed", colour = "grey40") +   # no association
   geom_linerange(aes(xmin = lo, xmax = hi), colour = "black", linewidth = 0.6) +   # 95% CI
   geom_point(size = 2.4, colour = "black") +                   # OR (same as the other forest plots)
-   geom_text(aes(x = Inf, label = sprintf("%.2f", OR)),         # OR value on the right (as in the other forest plots)
+   geom_text(aes(x = Inf, label = sprintf("%.3f", OR)),         # OR value on the right (as in the other forest plots)
             hjust = 1.2, size = 3.6, family = font) +
   scale_x_log10(breaks = scales::breaks_pretty(n = 4)) +       # log scale
   coord_cartesian(xlim = x_room(fli$lo, fli$hi, 0.6)) +        # CIs in the left 60%, OR (95% CI) text on the right
@@ -204,32 +204,35 @@ pS2 <- ggplot(fli, aes(OR, label)) +                           # x = OR, y = out
        y = NULL,
        caption = "Items: 1 = positive answer, 0 = otherwise; multilevel logistic regression (lme4::glmer).")
 pS2                                                            # show the figure
-save_fig("fig6_fli_items.png", pS2, width = 6.3, height = 2.5, scale = 1.6)   # page width; taller for the title
+save_fig("fig8_sensitivity_fli_items.png", pS2, width = 6.3, height = 2.5, scale = 1.6)   # page width; taller for the title
 
+# ---- 5b. TABLE 7: FLI INDEX AND ITS THREE ITEMS -----------------------------
+library(flextable)
 
+fmt_or <- function(or, lo, hi) sprintf("%.3f (%.3f\u2013%.3f)", or, lo, hi)   # 0.964 (0.959–0.968)
 
-# potential solution for table problem
+tab7 <- fli %>%
+  arrange(desc(as.integer(label))) %>%                         # same order as the figure: main model first
+  transmute(Outcome       = as.character(label),
+            `OR (95% CI)` = fmt_or(OR, lo, hi))
+tab7                                                           # console output (as for the IWISE items)
+write.csv(tab7, "tables/table7_fli_items.csv", row.names = FALSE)
 
-stepwise_or <- function(file) {                                # step-wise ORs for one categorical model
-  m  <- readRDS(file)$fit                                      # load the saved model
-  tm <- c("iwise_catLow", "iwise_catModerate", "iwise_catHigh")# coefficient names of the categories
-  b  <- m$beta[tm]                                             # log-ORs vs. no-to-marginal
-  V  <- vcov(m)[tm, tm]                                        # their variances and covariances
-  C  <- rbind("Low vs. no-to-marginal" = c( 1, 0, 0),          # each row = one comparison
-              "Moderate vs. low"       = c(-1, 1, 0),          # moderate minus low
-              "High vs. moderate"      = c( 0,-1, 1))          # high minus moderate
-  est <- drop(C %*% b)                                         # log-OR of each comparison
-  se  <- sqrt(diag(C %*% V %*% t(C)))                          # SE, accounting for the covariance
-  rm(m); gc()                                                  # free the memory (the model is large)
-  tibble(comparison = rownames(C),                             # one row per comparison
-         OR = exp(est), lo = exp(est - 1.96 * se), hi = exp(est + 1.96 * se))   # OR with Wald 95% CI
-}
-
-steps <- bind_rows(                                            # both outcomes in one table
-  "Financial Life Index" = stepwise_or("models/sensitivity/cat_fl.rds"),
-  "Income quintile"      = stepwise_or("models/sensitivity/cat_inc.rds"),
-  .id = "outcome")                                             # column with the outcome name
-steps %>% mutate(across(c(OR, lo, hi), ~ round(.x, 2)))        # print with 2 decimals
+ft7 <- flextable(tab7) %>%
+  set_caption("Table 7. Sensitivity analyses: association of the IWISE score with the Financial Life Index and its three items") %>%
+  add_footer_lines(paste("OR = odds ratio per 1-point increase in the IWISE score; CI = confidence interval.",
+                         "Financial Life Index: multilevel ordinal logistic regression (main model).",
+                         "Items: 1 = positive answer, 0 = otherwise; multilevel logistic regression.",
+                         "All models fully adjusted and weighted.")) %>%
+  align(j = 2, align = "center", part = "all") %>%
+  bold(part = "header") %>%
+  hline(i = 1, part = "body") %>%                              # line under the main model
+  font(fontname = "Times New Roman", part = "all") %>%
+  fontsize(size = 9, part = "all") %>%
+  padding(padding.top = 1, padding.bottom = 1, part = "all") %>%   # tight rows, as in your other tables
+  line_spacing(space = 1, part = "all") %>%
+  autofit()
+save_as_docx(ft7, path = "tables/table7_fli_items.docx")
 
 
 
@@ -245,6 +248,7 @@ fli <- bind_rows(                                              # one row per out
     mutate(label = fli_two[sub("^(fli_|s_)", "", outcome)])
 ) %>%
   mutate(label = factor(label, levels = rev(label)))           # overall index on top
+col_stripe <- colorRampPalette(c("white", "#381a61"))(100)[12]   # light purple from the scheme (dark purple tinted)
 
 pS2 <- ggplot(fli, aes(OR, label)) +                           # x = OR, y = outcome
   geom_blank() +                                               # sets up the axes before the stripes
@@ -256,7 +260,7 @@ pS2 <- ggplot(fli, aes(OR, label)) +                           # x = OR, y = out
   scale_x_log10(breaks = scales::breaks_pretty(n = 3)) +       # log scale, 3 ticks (narrow panel)
   coord_cartesian(xlim = x_room(fli$lo, fli$hi, 0.95)) +       # CIs fill the panel, OR = 1 always visible
   labs(x = "IWISE OR per point (log scale), 95% CI", y = NULL) +   # short axis title
-  theme(axis.text.y  = element_text(size = 9, colour = "grey15", lineheight = 0.9),   # smaller labels, tight line spacing
-        axis.title.x = element_text(size = 9))                 # smaller axis title
-pS2                                                            # show the figure
+  theme(axis.text.y  = element_text(size = 9, colour = "grey15", lineheight = 0.9),
+        axis.title.x = element_text(size = 9))
+pS2
 save_fig("fig7_fli_items_half_width.png", pS2, width = 3.1, height = 2.4, scale = 1.3)   # half page width

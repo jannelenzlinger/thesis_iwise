@@ -53,7 +53,7 @@ prep <- function(data, y) {                                    # builds the anal
     filter(cc) %>%                                             # keep the 05 complete cases only
     mutate(country_year = factor(country_year),                # grouping variable must be a factor
            "{y}" := factor(.data[[y]], ordered = TRUE),        # outcome as ordered factor (needed by clmm)
-           iwise_cat = factor(iwise_cat, ordered = FALSE),     # unordered: one dummy per category, not polynomial contrasts
+           iwise_cat = factor(iwise_cat, ordered = FALSE),      # unordered: dummy variables --> added like these because of unequal spacing
            iwise_num = as.integer(iwise_cat) - 1,              # categories as 0-3; only used by the fallback random slope
            iwise12   = as.integer(iwisescore >= 12))           # 1 = moderate-to-high WI (score >= 12, non-imputed score)
 }
